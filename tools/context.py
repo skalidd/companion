@@ -335,13 +335,23 @@ def main():
               "model's own preset, NOT the template's budget."
               % (json.dumps(tp), tp.get("max_tokens", "unset")))
         tpl = st.get("prompt_template") or ""
-        if tpl and "{{COMPACTED_MESSAGES}}" not in tpl:
-            print("  !! prompt_template has NO {{COMPACTED_MESSAGES}} / {{RECENT_MESSAGES}} / "
-                  "{{PREVIOUS_SUMMARY}}\n"
-                  "     variables, so OWU sends the summarizer a prompt with NO conversation "
-                  "text in it.\n"
-                  "     Every compaction on this install is therefore blind. This is the "
-                  "clobber root cause.")
+        # OWU's own syntax qualifies these variables, e.g.
+        #   {{COMPACTED_MESSAGES:END:60|middletruncate:700}}
+        # so match the variable NAME at the head of the token, not a bare
+        # {{NAME}} literal -- the qualified form is the correct one, and a
+        # literal check false-positives on a healthy install. (Historic note:
+        # before the 2026-10-25 template fix the variables really were absent,
+        # which made every summariser call blind. That fault is fixed; this
+        # check now exists only to catch it regressing.)
+        if tpl:
+            missing = [v for v in ("COMPACTED_MESSAGES", "RECENT_MESSAGES",
+                                   "PREVIOUS_SUMMARY")
+                       if not re.search(r"\{\{\s*" + v + r"\b", tpl)]
+            if missing:
+                print("  !! prompt_template is missing the message variable(s): %s\n"
+                      "     Without them OWU sends the summariser a prompt with NO "
+                      "conversation\n     text in it, so compaction goes blind and writes "
+                      "empty-state stubs." % ", ".join(missing))
     else:
         print("  OWU settings: unreadable (%s not found on this host)" % WEBUI_DB)
     if latest:
@@ -367,7 +377,11 @@ def main():
              "nothing to summar", "no working-session", "ungrounded")
     if latest:
         low = latest["text"].lower()
-        if not re.search(r"(?m)^\s*#?\s*1[.)]?\s*state", latest["text"]):
+        # Accept either heading shape the template has asked for over time:
+        # the current template says 'Begin directly with the heading "## STATE"',
+        # an older one asked for a numbered '1. STATE'. Matching only the
+        # numbered form false-positives NO-SNAPSHOT on healthy summaries.
+        if not re.search(r"(?mi)^\s*(?:#+\s*)?(?:\d[.)]?\s*)?state\b", latest["text"]):
             print("\n  !! NO-SNAPSHOT: the stored summary has no '1. STATE' heading, so\n"
                   "     it is not the snapshot the template asked for -- it reads as the\n"
                   "     summariser's own reasoning. OWU saves content OR reasoning_content,\n"

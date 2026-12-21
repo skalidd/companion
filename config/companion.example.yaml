@@ -31,6 +31,8 @@ summarize_thinking: false             # thinking-capable models emit a reasoning
                                       # trace instead of the labelled lines unless OFF
 
 # --- Jar 1 + Jar 2: the single SQLite store (one file, one backup) ---
+# record_db/export_dir are used as given; keep them absolute (or ~/...
+# expanded by your shell) so the units and tools agree on one file.
 record_db: "~/companion/data/record.sqlite"
 export_dir: "~/companion/data/export"
 # Jar 2 lives as the `index_entries` table INSIDE record.sqlite (vectors BLOB).
@@ -62,5 +64,16 @@ embedding:
   provider: "local"
   model: "sentence-transformers/BAAI/bge-small-en-v1.5"
   dim: 384
+
+# --- Research thread system (v4; see docs/ARCHITECTURE.md and the
+#     skills/companion-research.md skill). The write side is an on-demand
+#     research skill + tools/research_row.py + tools/kb_upload.sh; the read
+#     side is Brick 6 ("The Verify") in the pipe, which injects a dated
+#     pointer when a live turn touches a researched volatile topic.
+research_kb_id: "REPLACE-WITH-YOUR-RESEARCH-KB-ID"  # OWU KB "research"; docs land via tools/kb_upload.sh
+verify_window_days: 400        # as_of_date within this many days injects; older = reference-only
+verify_min_relevance: 0.45     # higher floor than memory: a spurious check is cheap, a missed gap is not
+verify_max: 2                  # max injected lines per turn
+verify_line_max_chars: 700     # the pipe slices each [verify] line to this budget
 
 log: "~/companion/logs/events.log"

@@ -54,6 +54,40 @@ trigger phrase widens it to 90 for one turn) + score:
 Embeddings: bge-small-en-v1.5, local, cached per process. The weights
 (0.7/0.3, 0.5/0.5) were tuned against retrieval probes, not theory.
 
+## The research loop (Brick 6, "The Verify")
+
+Memory handles stable, personal facts. Volatile technical facts — versions,
+releases, pricing, "does X support Y now" — decay faster than any memory
+window covers, and a model answering from weights confidently states the
+cutoff-era answer. The research loop closes that gap without a schedule:
+
+- **Write side** is an on-demand skill (`skills/companion-research.md`):
+  a named subject ("research X") or a bare sweep over the last 24h of
+  summaries. It files ONE dated markdown doc per topic into a `research`
+  knowledge base (`tools/kb_upload.sh`) and upserts one row into the
+  `research_entries` table (`tools/research_row.py`), carrying topic,
+  claim, `as_of_date`, keywords, and a bge vector. `--as-of` is mandatory —
+  the script refuses a research note without a date, because an undated
+  claim is indistinguishable from a confabulation.
+- **Read side** is Brick 6 in the pipe: it scores the live user message
+  against `research_entries` (same blend as Brick 4, with a higher
+  relevance floor: a spurious check is cheap, a missed gap is not) and
+  injects at most two dated pointers, e.g.
+  `[verify] llama.cpp quants (researched 2026-11-16; your weights likely
+  predate it). Finding: ... For detail, call view_file(file_id=...)`.
+  Pointer only, never the doc body — the model fetches the full doc on
+  demand via OWU's KB tools.
+
+The injected claim is sliced to fit a per-turn character budget
+(`verify_line_max_chars`, 700) and truncation is silent, so the skill
+writes claims to ≤490 chars with caveats early, not last. Stale rows are
+listed, never deleted; superseded docs are re-pointed BEFORE the old KB
+doc is removed, because OWU keeps superseded docs live in semantic search.
+
+There is deliberately no schedule: a nightly sweep cannot predict tomorrow's
+topic, so topic selection moved to the human (or a 24h sweep of what actually
+came up). An earlier nightly automation was deleted on exactly that grounds.
+
 ## Compaction (OWU built-in, tuned)
 
 OWU's context compaction folds old turns into a rolling snapshot. The
@@ -88,3 +122,6 @@ request (Content-Length + a capture) before blaming the memory system.
 | empty compaction summary | template with placeholders, verified on the wire |
 | profile/prompt drift between disk and OWU function | pipe reads files at request time; one deployed copy, hashed |
 | DR amnesia (pipe lost with OWU reinstall) | pipe kept as a file; README says re-register |
+| embedder load fails once -> retrieval dead for the whole process | failure caches only a timestamp; retry after a cooldown, never a poisoned result |
+| stale research fact injected confidently | claims carry `as_of_date` + "your weights likely predate it"; window gate (`verify_window_days`) |
+| function edit fails to load -> OWU auto-disables it | compile before saving; hot-swap is by content hash, no restart needed |

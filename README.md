@@ -25,6 +25,9 @@ Four moving parts:
      `data/prompt.md` (honesty rules) as system blocks;
    - retrieves the most relevant recent memory rows from the index and
      injects them as a `Remember` block;
+   - injects at most two dated `[verify]` pointers when the live turn
+     touches a topic with a recent research note (Brick 6, "The Verify") —
+     pointer only, never the doc body;
    - records nothing itself — writes are the housekeeper's job.
 
 2. **Housekeeping** (`housekeeping.py`) — a systemd user service. Idle-gated:
@@ -44,6 +47,16 @@ Four moving parts:
 Retrieval is deliberately boring: recency-gated window (7 days, 90 when you
 say a trigger phrase like "think back"), 70% relevance (half cosine, half
 keyword overlap) + 30% salience. No decay curves.
+
+The **research loop** (v4) is the exception to "deliberately boring":
+volatile facts (releases, versions, pricing, "does X support Y now") decay
+faster than any memory window covers. An on-demand research skill
+(`skills/companion-research.md`) files dated notes into a `research`
+knowledge base + the `research_entries` table; Brick 6 in the pipe then
+injects a small dated pointer when a live turn touches one of those topics,
+so the model re-checks instead of answering from stale weights. Research is
+user-invoked ("research X") or a bare sweep over the last 24h of summaries —
+there is no schedule, on purpose.
 
 See `docs/ARCHITECTURE.md` for the design history and the failure modes
 each guard exists to prevent.
@@ -76,12 +89,16 @@ Layout after install:
       housekeeping.py
       pipe/companion_pipe.py     <- paste into OWU Admin > Functions
       tools/                     <- read-only CLI viewers (ctx, summaries)
+                                   + research tools (research_row.py,
+                                     kb_upload.sh)
+      skills/companion-research.md <- the on-demand research skill
       config/companion.yaml      <- from config/companion.example.yaml
       config/compaction-prompt.txt
       data/record.sqlite         <- created empty; this is your memory
       data/profile.md            <- from config/profile.example.md
       data/prompt.md             <- honesty rules, edit to taste
       data/hfcache/              <- embedding model (auto-downloaded)
+      data/research/             <- dated research notes (the KB source docs)
       logs/events.log
 
 ## What actually needs backing up
@@ -103,6 +120,10 @@ Everything else is code and re-downloadable models.
   `ctx` viewer, not by trusting the UI.
 - Tool schemas in OWU requests can dwarf chat history; if you hit context
   limits, check tool payload size before blaming memory.
+- OWU hot-swaps pipe functions by content hash on the next chat turn — a
+  direct edit of the stored function takes effect without a restart. A
+  function that FAILS to load, however, gets auto-disabled by OWU: compile
+  the file (py_compile) before you save it.
 
 ## License
 

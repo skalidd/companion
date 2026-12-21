@@ -13,6 +13,11 @@
 #   user message as the query, scan the indexed past (Jar 2), and inject a
 #   short "Remember" system message carrying the top recency-gated,
 #   keyword+meaning (hybrid) hits. This is the only brick that reads Jar 2.
+# Brick 6 — "The Verify" (research triggers): scan research_entries for the
+#   live turn's topic; if it matches a dated research note, append a tiny
+#   "Verify" pointer block (topic + as-of date + KB doc title) at the end of
+#   the messages. Pointer only, never the doc body: the model fetches the doc
+#   with the built-in knowledge tools and re-checks live before asserting.
 #
 # Idempotent: every request re-diffs the WHOLE history; a repeat never
 # re-writes old turns; a transient write self-heals on the next request.
@@ -33,11 +38,12 @@ import re
 import sqlite3
 
 DATA_DIR = os.environ.get("COMPANION_DATA",
-                          os.path.expanduser("~/companion/data"))
+                        os.path.expanduser("~/companion/data"))
 SQLITE   = os.path.join(DATA_DIR, "record.sqlite")
 PROFILE  = os.path.join(DATA_DIR, "profile.md")
 PROFILE_ID = "companion-self-profile"    # stable id, idempotent, never written to Jar 1
 MEMORY_ID  = "companion-memory-retrieved" # stable id, refreshed each turn, never written to Jar 1
+VERIFY_ID  = "companion-verify-research"  # stable id, refreshed each turn, never written to Jar 1
 PROMPT     = os.path.join(DATA_DIR, "prompt.md")
 HONEST_ID  = "companion-honesty-rules"    # stable id, injected every turn, never written to Jar 1
 
@@ -61,9 +67,18 @@ RETRIEVAL = {
     "max_results": 10,
     "summary_max_chars": 220,
     "keyword_min_chars": 4,
+    # Brick 6 (Verify) — mirror of companion.yaml research knobs.
+    "verify_window_days": 400,      # as_of_date within this many days injects; older = reference-only
+    "verify_min_relevance": 0.45,   # floor on the 0.5*cos+0.5*kw blend (higher than memory: a
+                                    # spurious check is cheap, a missed gap is not)
+    "verify_max": 2,                # max injected lines per turn
+    "verify_line_max_chars": 700,
 }
 
 _EMBEDDER = None  # module-level bge cache (set once per WebUI process)
+_EMBEDDER_TRIED_AT = 0.0  # FIX 2026-12-21: retry gate, see _embedder()
+_EMBEDDER_RETRY_SECS = 300.0  # backoff between failed-load attempts (5 min)
+_QVEC = {"query": None, "vec": None}  # last Brick 4 query vector, reused by Brick 6
 
 
 def _conn():
@@ -227,10 +242,23 @@ def _embedder():
     """Load bge-small OFFLINE from the persistent hfcache (the same model and
     the same load path as housekeeping.py). Returns (model, dim) or (None, None).
     Loaded once per process (module-level cache); a load failure means
-    retrieval simply returns nothing rather than breaking the chat."""
-    global _EMBEDDER
+    retrieval simply returns nothing rather than breaking the chat.
+
+    FIX 2026-12-21 (adversarial review): a failed load used to cache (None, None)
+    FOREVER, so one transient failure at OWU boot (slow disk, import race,
+    container start order) disabled retrieval for the entire life of the
+    process, silently. Failures are now retried after a cooldown instead:
+    success is cached forever (no per-turn cost); a failure is retried at most
+    once per _EMBEDDER_RETRY_SECS, so a genuinely broken bge cache still only
+    costs one load attempt per 5 min, never one per chat turn."""
+    global _EMBEDDER, _EMBEDDER_TRIED_AT
     if _EMBEDDER is not None:
         return _EMBEDDER
+    import time
+    now = time.time()
+    if _EMBEDDER_TRIED_AT and (now - _EMBEDDER_TRIED_AT) < _EMBEDDER_RETRY_SECS:
+        return (None, None)  # inside the backoff window; do not re-import torch
+    _EMBEDDER_TRIED_AT = now
     try:
         import glob
         # Pin offline + local cache so the model never touches the network.
@@ -262,9 +290,11 @@ def _embedder():
                 print("[companion:retrieve] bge candidate %r failed: %s" % (c, e))
         raise last
     except Exception as e:
-        print("[companion:retrieve] bge unavailable; retrieval disabled: %s" % e)
-        _EMBEDDER = (None, None)
-        return _EMBEDDER
+        # NOTE: do NOT cache the failure here — that was the original bug.
+        # _EMBEDDER_TRIED_AT (set above) already starts the backoff window,
+        # so the next attempt comes no sooner than _EMBEDDER_RETRY_SECS away.
+        print("[companion:retrieve] bge unavailable; retrieval disabled this turn: %s" % e)
+        return (None, None)
 
 
 def _retrieve(body):
@@ -331,6 +361,8 @@ def _retrieve(body):
             return
         import numpy as np
         qv = model.encode([query], convert_to_numpy=True, normalize_embeddings=True)[0]
+        _QVEC["query"] = query
+        _QVEC["vec"] = qv
         qw = _content_words(query)
 
         results = []
@@ -410,6 +442,146 @@ def _retrieve(body):
         print("[companion:retrieve ERROR]\n" + traceback.format_exc())
 
 
+def _verify_query_vector(query):
+    """Query vector for Brick 6: reuse Brick 4's encode when the query string
+    matches, else encode once ourselves. Returns (np_vec, model_ok)."""
+    if _QVEC["vec"] is not None and _QVEC["query"] == query:
+        return _QVEC["vec"], True
+    model, dim = _embedder()
+    if model is None or dim is None:
+        return None, False
+    v = model.encode([query], convert_to_numpy=True, normalize_embeddings=True)[0]
+    _QVEC["query"] = query
+    _QVEC["vec"] = v
+    return v, True
+
+
+def _verify(body):
+    """Append a tiny 'Verify' pointer block when the live turn touches a
+    researched volatile topic. research_entries rows carry a dated claim + the
+    KB doc title; we inject the pointer only, never the doc body. Placed at the
+    END of messages like the Remember block (stable id, dropped/re-added each
+    turn). Gated: status='active' AND as_of_date within verify_window_days.
+    Any failure is swallowed so the chat always proceeds."""
+    try:
+        msgs = body.get("messages") if isinstance(body, dict) else None
+        if not isinstance(msgs, list):
+            return
+
+        query = ""
+        for m in reversed(msgs):
+            if not isinstance(m, dict):
+                continue
+            if (m.get("role") or "").lower() != "user":
+                continue
+            q = _content_of(m)
+            if q and q.strip():
+                query = q.strip()
+                break
+        if not query:
+            return
+
+        window = int(RETRIEVAL["verify_window_days"])
+        con = _conn()
+        try:
+            rows = con.execute(
+                "SELECT topic, claim, as_of_date, kb_doc_title, kb_file_id, keywords, vectors"
+                "  FROM research_entries"
+                " WHERE status='active'"
+                "   AND as_of_date >= date('now', '-' || ? || ' days')",
+                (window,),
+            ).fetchall()
+        finally:
+            con.close()
+        if not rows:
+            return
+
+        qv, ok = _verify_query_vector(query)
+        if not ok or qv is None:
+            return
+        import numpy as np
+        qw = _content_words(query)
+
+        scored = []
+        for topic, claim, as_of, doc_title, file_id, keywords, blob in rows:
+            vec = None
+            try:
+                if isinstance(blob, (bytes, bytearray)) and len(blob) % 4 == 0:
+                    vec = np.frombuffer(blob, dtype=np.float32)
+            except Exception:
+                vec = None
+            if vec is not None and vec.size == qv.size:
+                cos = max(0.0, min(1.0, float(np.dot(qv, vec))))
+            else:
+                cos = None
+            hay = _content_words(" ".join(x for x in (topic, claim, keywords) if x))
+            if qw and hay:
+                kw = len([w for w in qw if w in hay]) / len(qw)
+            else:
+                kw = 0.0
+            kw = max(0.0, min(1.0, kw))
+            # Same hybrid blend as Brick 4 (0.5 meaning + 0.5 keyword). Rows
+            # without a usable stored vector fall back to keyword-only.
+            if cos is None:
+                blend = kw
+            else:
+                blend = RETRIEVAL["relevance_blend_meaning"] * cos +                         RETRIEVAL["relevance_blend_keyword"] * kw
+            blend = max(0.0, min(1.0, blend))
+            scored.append((blend, topic, claim, as_of, doc_title, file_id))
+
+        scored.sort(key=lambda t: (t[0], t[3]), reverse=True)
+        hits = [t for t in scored if t[0] >= RETRIEVAL["verify_min_relevance"]]
+        hits = hits[: RETRIEVAL["verify_max"]]
+        if not hits:
+            return
+
+        smax = RETRIEVAL["verify_line_max_chars"]
+        lines = []
+        for i, (blend, topic, claim, as_of, doc_title, file_id) in enumerate(hits, 1):
+            # Grounding has to survive a missing tool binding. An API call with
+            # no tools bound cannot act on "go read the doc" -- it emits dead
+            # tool-call text and stops. So put the researched finding in the
+            # line itself; the tool call is only the optional deep dive.
+            if file_id:
+                tail = ('For detail, call view_file(file_id="'
+                        + str(file_id) + '").')
+            else:
+                tail = ('For detail, open the KB doc titled "'
+                        + str(doc_title or topic) + '".')
+            head = ("%d. [verify] " + topic + " (researched "
+                    + (as_of or "date unknown")
+                    + "; your weights likely predate it).") % i
+            # Budget the FINDING, not the tail: slicing the string would cut
+            # the file id mid-UUID and make the call impossible.
+            budget = smax - len(head) - len(tail) - 14
+            finding = (claim or "").strip().replace("\n", " ")
+            if len(finding) > budget:
+                finding = finding[: max(40, budget)].rstrip() + "\u2026"
+            parts = [head]
+            if finding:
+                parts.append("Finding: " + finding)
+            parts.append("Answer from this, not from memory. " + tail)
+            lines.append("\n   ".join(parts))
+        text = "## Verify (research notes)\n" + "\n".join(lines)
+
+        # Same placement rule as the Remember block: one stable-id synthetic
+        # system message at the very END of messages, dropped/re-added each
+        # turn so it can never linger mid-conversation.
+        msgs[:] = [m for m in msgs
+                   if not (isinstance(m, dict) and m.get("id") == VERIFY_ID)]
+        msgs.append({
+            "id": VERIFY_ID,
+            "role": "system",
+            "content": text,
+            "children_ids": [],
+        })
+        print("[companion:verify] %d hit(s) | topics=%s" % (
+            len(hits), ", ".join(t[1] for t in hits)))
+    except Exception:
+        import traceback
+        print("[companion:verify ERROR]\n" + traceback.format_exc())
+
+
 class Filter:
     async def inlet(self, body, __user__=None, __metadata__=None):
         md = __metadata__ or {}
@@ -440,6 +612,12 @@ class Filter:
         except Exception:
             import traceback
             print(f"[companion:retrieve ERROR]\n{traceback.format_exc()}")
+        # Brick 6 — verify (separate try; after retrieve so the query vector is warm)
+        try:
+            _verify(body)
+        except Exception:
+            import traceback
+            print(f"[companion:verify ERROR]\n{traceback.format_exc()}")
         try:
             print(f"[companion:inlet] chat={md.get('chat_id')} "
                   f"model={_model_short(md.get('model'))} new={ins}")

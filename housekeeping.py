@@ -3,7 +3,7 @@
 Companion housekeeping — writes Jar 2 (the index).
 
 Long-running process. Under Option A it runs as a systemd --user unit on the
-the real host. It is idle-gated: when the
+real host. It is idle-gated: when the
 record has had no new messages for more than idle_threshold_seconds it claims
 up to batch_size messages that are not yet *successfully indexed* and writes
 one index_entries row per message: a short SUMMARY, KEYWORDS, a CONFIDENCE
@@ -203,7 +203,17 @@ def resolve_summarizer(cfg):
             return api.rstrip("/"), model
 
     # 2. discover: any localhost port serving an OpenAI-compatible /models.
-    ports = cfg_get(cfg, "candidate_ports") or [8096, 8081, 8080]
+    # FIX 2026-12-21 (adversarial review): the old code-default was
+    # [8096, 8081, 8080] — 8081 is the basalt engine port, and any OpenAI-
+    # compatible server answering /models would be accepted as the summarizer.
+    # That is the exact failure mode that produced the 535 junk rows (see
+    # companion.yaml): a general-purpose server silently claimed the job.
+    # candidate_ports is REQUIRED config now; if it is missing we refuse to
+    # guess and raise, same terminal path as "no live endpoint found".
+    ports = cfg_get(cfg, "candidate_ports")
+    if not ports:
+        raise RuntimeError("candidate_ports missing from config — refusing to "
+                           "guess a summarizer endpoint (see companion.yaml)")
     for p in ports:
         base = "http://127.0.0.1:%s" % p
         found = _probe_models(base, probe_to)
