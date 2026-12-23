@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Companion Memory System — a local memory layer for Open WebUI</title>
+<title>Companion Memory System</title>
 <style>
   :root { --fg: #1c1e21; --dim: #5c6370; --accent: #2b6cb0; --bg: #fbfbf9;
           --code: #f0f0ec; --line: #dcdcd4; }
@@ -35,12 +35,22 @@
   blockquote p { margin: .2rem 0; }
   hr { border: none; border-top: 1px solid var(--line); margin: 2.2rem 0; }
   h4 { font-size: .95rem; margin-top: 1.2rem; }
+
+  .banner img { width: 100%; height: auto; border-radius: 8px; display: block; }
+  details.codebox { margin: 1em 0; }
+  details.codebox summary { cursor: pointer; color: var(--dim); font-size: .85em;
+        font-family: "SF Mono", Consolas, monospace; padding: .3em 0; }
+  details.codebox summary:hover { color: var(--accent); }
+  details.codebox .tag { color: var(--accent); }
 </style>
 </head>
 <body>
-<main>
+<p><img alt="Companion Memory System — a memory that works even when the model isn't paying attention" src="docs/banner.svg" /></p>
 <h1 id="companion-memory-system">🧠 Companion Memory System</h1>
 <p><strong>Give your local Open WebUI a memory that works even when the model isn't paying attention.</strong></p>
+<blockquote>
+<p>Live on the <a href="https://openwebui.com/posts/94199445-6afd-47c4-baa5-7846b8268e30">Open WebUI community</a> as a pipe function you can paste straight in.</p>
+</blockquote>
 <p>A self-hosted, fully local memory layer for <a href="https://openwebui.com">Open WebUI</a>.
 No cloud. No accounts. One SQLite file is the whole brain.</p>
 <blockquote>
@@ -657,6 +667,5 @@ Trust the <code>[verify]</code> line.</p>
 <p>Unlicense — public domain, see <a href="LICENSE">LICENSE</a>. Take it, fork it, sell
 it, no attribution needed; that was the whole point. Design history and
 failure-mode forensics in <a href="docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a>.</p>
-</main>
 </body>
 </html>
