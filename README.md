@@ -1,6 +1,10 @@
+![Companion Memory System — a memory that works even when the model isn't paying attention](docs/banner.svg)
+
 # 🧠 Companion Memory System
 
 **Give your local Open WebUI a memory that works even when the model isn't paying attention.**
+
+> Live on the [Open WebUI community](https://openwebui.com/posts/94199445-6afd-47c4-baa5-7846b8268e30) as a pipe function you can paste straight in.
 
 A self-hosted, fully local memory layer for [Open WebUI](https://openwebui.com).
 No cloud. No accounts. One SQLite file is the whole brain.
