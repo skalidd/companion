@@ -114,7 +114,7 @@ normal day.</p>
 <tr>
 <td><strong>Memories</strong></td>
 <td>✏️ create &amp; edit</td>
-<td>❌ delete</td>
+<td>✅ yes</td>
 <td>✅ yes — selectively, by relevance</td>
 <td>✅ yes</td>
 </tr>
@@ -128,7 +128,7 @@ normal day.</p>
 <tr>
 <td><strong>Knowledge bases</strong></td>
 <td>❌ read-only</td>
-<td>❌</td>
+<td>❌ no</td>
 <td>❌ no</td>
 <td>✅ yes</td>
 </tr>
@@ -502,6 +502,24 @@ data/profile.md         # the self
 </code></pre>
 <p>Plus OWU's own <code>webui.db</code> (the pipe's deployed copy lives there), or just
 keep this repo — the pipe file on disk is the source of truth.</p>
+<h3 id="privacy-deletion-read-this-before-you-sync-anything">Privacy &amp; deletion — read this before you sync anything</h3>
+<p>The Record is <strong>lossless on purpose</strong>, and that has a privacy consequence:
+deleting a message in Open WebUI's UI does <strong>not</strong> delete it from CMS. The
+copy in <code>record.sqlite</code> stays, along with the summary and index rows built
+from it. Deletion in OWU is a view change; the archive keeps the word.</p>
+<p>On a machine that never leaves your desk this is a mild issue — an attacker
+who can read your disk already has OWU's own chat database. It stops being
+mild the moment the store <strong>moves</strong>: a cloud backup, a sync folder, a NAS
+snapshot, a "just copying it somewhere safe" USB stick. <code>record.sqlite</code> is
+a plaintext copy of everything you've ever said through this UI, so treat
+it exactly like that: encrypted at rest, private destination, and know
+where your backups live. The same applies to <code>data/profile.md</code> and any KB
+exports.</p>
+<p>If you need something actually gone: delete the rows from
+<code>record.sqlite</code> (<code>messages</code> and <code>index_entries</code>, findable by chat id or
+content), then <code>reindex.py</code> so the derived index stops remembering it. Or,
+for the truly paranoid, stop the services and remove the database — the
+index was always rebuildable; this way nothing survives.</p>
 <hr />
 <h2 id="6-pieces-worth-stealing">6. Pieces worth stealing</h2>
 <p>You don't have to adopt the whole system. Each of these works standalone:</p>

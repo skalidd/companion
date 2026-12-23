@@ -67,9 +67,9 @@ normal day.
 | Feature | Model can create? | Model can delete? | Live injection? | Searchable on demand? |
 |---|---|---|---|---|
 | **Notes** | ✏️ create & edit | ❌ no | ✅ yes — **verbatim, every turn** | — (already in context) |
-| **Memories** | ✏️ create & edit | ❌ delete | ✅ yes — selectively, by relevance | ✅ yes |
+| **Memories** | ✏️ create & edit | ✅ yes | ✅ yes — selectively, by relevance | ✅ yes |
 | **Chat history** | 🤖 automatic | ❌ no | ❌ no | ⚠️ only if the model thinks to search |
-| **Knowledge bases** | ❌ read-only | ❌ | ❌ no | ✅ yes |
+| **Knowledge bases** | ❌ read-only | ❌ no | ❌ no | ✅ yes |
 
 ### How they interplay in day-to-day use
 
@@ -423,6 +423,28 @@ data/profile.md         # the self
 
 Plus OWU's own `webui.db` (the pipe's deployed copy lives there), or just
 keep this repo — the pipe file on disk is the source of truth.
+
+### Privacy & deletion — read this before you sync anything
+
+The Record is **lossless on purpose**, and that has a privacy consequence:
+deleting a message in Open WebUI's UI does **not** delete it from CMS. The
+copy in `record.sqlite` stays, along with the summary and index rows built
+from it. Deletion in OWU is a view change; the archive keeps the word.
+
+On a machine that never leaves your desk this is a mild issue — an attacker
+who can read your disk already has OWU's own chat database. It stops being
+mild the moment the store **moves**: a cloud backup, a sync folder, a NAS
+snapshot, a "just copying it somewhere safe" USB stick. `record.sqlite` is
+a plaintext copy of everything you've ever said through this UI, so treat
+it exactly like that: encrypted at rest, private destination, and know
+where your backups live. The same applies to `data/profile.md` and any KB
+exports.
+
+If you need something actually gone: delete the rows from
+`record.sqlite` (`messages` and `index_entries`, findable by chat id or
+content), then `reindex.py` so the derived index stops remembering it. Or,
+for the truly paranoid, stop the services and remove the database — the
+index was always rebuildable; this way nothing survives.
 
 ---
 
