@@ -514,7 +514,10 @@ snapshot, a "just copying it somewhere safe" USB stick. <code>record.sqlite</cod
 a plaintext copy of everything you've ever said through this UI, so treat
 it exactly like that: encrypted at rest, private destination, and know
 where your backups live. The same applies to <code>data/profile.md</code> and any KB
-exports.</p>
+exports — and especially to <code>config/companion.yaml</code>, which holds an
+<strong>Open WebUI admin API token</strong>: anyone who reads that file doesn't just
+have your conversations, they own the whole instance. <code>chmod 600</code> it, and
+never let it ride along in a backup or a shared folder.</p>
 <p>If you need something actually gone: delete the rows from
 <code>record.sqlite</code> (<code>messages</code> and <code>index_entries</code>, findable by chat id or
 content), then <code>reindex.py</code> so the derived index stops remembering it. Or,
