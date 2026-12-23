@@ -53,6 +53,35 @@ Three mental models, pick whichever sticks:
 - 👓 **Glasses, not a brain transplant.** Your chat model is unchanged. CMS
   sits in front of it and decides what it gets to see.
 
+### What it feels like from your side
+
+A concrete day-in-the-life, no jargon:
+
+> **Monday.** You and the model go on a long tangent about bananas — varieties,
+> smoothies, why the ones at your store always bruise. It was a chat, not a
+> meeting; the model doesn't "save" it, and neither do you. By evening the
+> conversation is compacted and mostly out of the window anyway.
+>
+> **Thursday.** New chat, new blank context. You type: *"I'm kind of hungry,
+> what should I eat?"*
+>
+> Before the model reads that sentence, the pipe has already done its turn:
+> it retrieves the ranked summaries for the live topic and slides a dated
+> line into the context — *"2026-12-21: user discussed banana varieties and
+> complained about bruised store bananas; likes them frozen in smoothies."*
+> The model never asked for this. It was simply handed it.
+>
+> Now the model *knows where to look*. It can pull the actual Monday
+> conversation out of the archive with a chat search, notice you specifically
+> liked the frozen-in-smoothie thing, and say: *"You were complaining the other
+> day about your store's bruised bananas — a smoothie would use up the good
+> ones before they go. You said you liked them frozen."*
+>
+> Without the injected summary, the model wouldn't even know there's anything
+> to go look for. That's the whole trick: **the archive is the library, the
+> Remember block is the librarian leaving the right book on your desk — and
+> the model still gets to read it and decide.**
+
 It was built for one person's daily-driver box, not as a product. It's
 honest about what it is: see [CREDITS.md](CREDITS.md) — this project was
 vibe-coded with a local model, and it wears its scars (and their lessons)

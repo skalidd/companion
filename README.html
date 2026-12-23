@@ -93,6 +93,30 @@ conversation</strong> — without the chat model having to remember to go look.<
 <li>👓 <strong>Glasses, not a brain transplant.</strong> Your chat model is unchanged. CMS
   sits in front of it and decides what it gets to see.</li>
 </ul>
+<h3 id="what-it-feels-like-from-your-side">What it feels like from your side</h3>
+<p>A concrete day-in-the-life, no jargon:</p>
+<blockquote>
+<p><strong>Monday.</strong> You and the model go on a long tangent about bananas — varieties,
+smoothies, why the ones at your store always bruise. It was a chat, not a
+meeting; the model doesn't "save" it, and neither do you. By evening the
+conversation is compacted and mostly out of the window anyway.</p>
+<p><strong>Thursday.</strong> New chat, new blank context. You type: <em>"I'm kind of hungry,
+what should I eat?"</em></p>
+<p>Before the model reads that sentence, the pipe has already done its turn:
+it retrieves the ranked summaries for the live topic and slides a dated
+line into the context — <em>"2026-12-21: user discussed banana varieties and
+complained about bruised store bananas; likes them frozen in smoothies."</em>
+The model never asked for this. It was simply handed it.</p>
+<p>Now the model <em>knows where to look</em>. It can pull the actual Monday
+conversation out of the archive with a chat search, notice you specifically
+liked the frozen-in-smoothie thing, and say: <em>"You were complaining the other
+day about your store's bruised bananas — a smoothie would use up the good
+ones before they go. You said you liked them frozen."</em></p>
+<p>Without the injected summary, the model wouldn't even know there's anything
+to go look for. That's the whole trick: <strong>the archive is the library, the
+Remember block is the librarian leaving the right book on your desk — and
+the model still gets to read it and decide.</strong></p>
+</blockquote>
 <p>It was built for one person's daily-driver box, not as a product. It's
 honest about what it is: see <a href="CREDITS.md">CREDITS.md</a> — this project was
 vibe-coded with a local model, and it wears its scars (and their lessons)
@@ -667,5 +691,6 @@ Trust the <code>[verify]</code> line.</p>
 <p>Unlicense — public domain, see <a href="LICENSE">LICENSE</a>. Take it, fork it, sell
 it, no attribution needed; that was the whole point. Design history and
 failure-mode forensics in <a href="docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a>.</p>
+
 </body>
 </html>
