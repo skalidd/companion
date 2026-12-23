@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Companion — a local memory system for Open WebUI</title>
+<title>Companion Memory System — a local memory layer for Open WebUI</title>
 <style>
   :root { --fg: #1c1e21; --dim: #5c6370; --accent: #2b6cb0; --bg: #fbfbf9;
           --code: #f0f0ec; --line: #dcdcd4; }
@@ -28,226 +28,614 @@
   a { color: var(--accent); }
   ol li, ul li { margin-bottom: .35rem; }
   .flow { font-family: Consolas, monospace; font-size: .85rem; }
+
+
+  blockquote { border-left: 3px solid var(--accent); background: #eef3f8;
+         padding: .6rem 1rem; margin: 1.2rem 0; }
+  blockquote p { margin: .2rem 0; }
+  hr { border: none; border-top: 1px solid var(--line); margin: 2.2rem 0; }
+  h4 { font-size: .95rem; margin-top: 1.2rem; }
 </style>
 </head>
 <body>
-
-<h1>Companion</h1>
-<p class="sub">A local, private memory system for Open WebUI + llama.cpp.
-No cloud, no accounts. One SQLite file is the whole database.</p>
-
-<h2>What it is</h2>
-<p>Your chat model stays dumb as a post about the past — it doesn't need to
-be smart about memory, because it never handles memory directly. Instead:</p>
-<ul>
-  <li>a small, dedicated <strong>summarizer model</strong> quietly turns old
-      chat turns into one-line searchable memories;</li>
-  <li>an <strong>index</strong> (SQLite, embeddings included) stores them;</li>
-  <li>a <strong>pipe function</strong> inside Open WebUI retrieves the right
-      pieces and injects them into every prompt.</li>
-</ul>
-<p>The result: your main model gets a compact <code>Remember</code> block of
-relevant past turns each message, an always-on self profile, and honest
-rules about what it does and doesn't have in front of it — without a vector
-database server, without a cloud dependency, and without spending the big
-model's context on raw history.</p>
-
-<div class="box warn"><strong>Expectations.</strong> This is a working personal
-system, not a maintained product. It runs on one machine against one Open
-WebUI version, and it will not grow a test suite. Fork it, break it, take
-what is useful — the architecture notes in
-<a href="docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a> are probably the most
-portable part of the whole thing.</div>
-
-<div class="box"><strong>This project was vibe-coded</strong> — most of it was
-written in conversation with a local 27B model on an 8 GB VRAM laptop, the
-same hardware the system runs on. See <a href="CREDITS.md">CREDITS.md</a> for what that meant in
-practice, including which claims did not survive inspection.</div>
-
-<div class="box">The system is built around four "jars" — plain storage files
-that can be backed up, inspected with <code>sqlite3</code>, and moved between
-machines. If a component dies, the data survives and the fix is re-deploying
-code, not recovering state.</div>
-
-<h2>How it works</h2>
-
-<p class="flow">
-write path:&nbsp; OpenWebUI &rarr; housekeeping &rarr; summarizer &rarr; record.sqlite<br>
-read path:&nbsp;&nbsp; record.sqlite &rarr; pipe function &rarr; prompt, every turn
-</p>
-
-<h3>1. The record (Jar 1)</h3>
-<p>Every chat message is copied from Open WebUI via its read API into
-a <code>messages</code> table. This is an immutable log — the raw truth,
-never edited.</p>
-
-<h3>2. The index (Jar 2)</h3>
-<p>A background service (<code>housekeeping.py</code>) runs idle-gated: when
-the chat goes quiet, it takes unindexed messages, asks the pinned summarizer
-to distill each into a labelled line with keywords and a salience rating,
-embeds it locally (bge-small-en-v1.5, 384-d), and stores everything in an
-<code>index_entries</code> table — in the <em>same</em> SQLite file. One
-file, one backup.</p>
-
-<h3>3. The self (Jar 3)</h3>
-<p>A hand-curated <code>profile.md</code> that the pipe injects verbatim as a
-system block on every turn. Who you are, standing tone instructions. Short on
-purpose — it costs tokens every request.</p>
-
-<h3>4. The pipe (Jar 3 delivery)</h3>
-<p>An Open WebUI <em>Pipe</em> function. On each request it assembles:</p>
+<main>
+<h1 id="companion-memory-system">🧠 Companion Memory System</h1>
+<p><strong>Give your local Open WebUI a memory that works even when the model isn't paying attention.</strong></p>
+<p>A self-hosted, fully local memory layer for <a href="https://openwebui.com">Open WebUI</a>.
+No cloud. No accounts. One SQLite file is the whole brain.</p>
+<blockquote>
+<p>Your chat model stays pleasantly dumb about the past. A tiny dedicated
+summarizer quietly files away what happened. A pipe function hands the
+right pieces back at exactly the right moment — every turn, whether the
+model remembers to ask or not.</p>
+</blockquote>
+<hr />
+<h2 id="table-of-contents">Table of Contents</h2>
 <ol>
-  <li><code>profile.md</code> — the self, always;</li>
-  <li><code>prompt.md</code> — honesty rules (below), always;</li>
-  <li>a <code>Remember</code> block — top-scoring recent memories, retrieved
-      live.</li>
+<li><a href="#1-what-is-this-in-plain-words">What is this, in plain words</a></li>
+<li><a href="#2-the-problem-stock-open-webui-memory">The problem: stock Open WebUI memory</a></li>
+<li><a href="#3-the-fix-how-cms-fills-the-gaps">The fix: how CMS fills the gaps</a></li>
+<li><a href="#4-under-the-hood-the-full-mechanics">Under the hood: the full mechanics</a></li>
+<li><a href="#5-install-run">Install &amp; run</a></li>
+<li><a href="#6-pieces-worth-stealing">Pieces worth stealing</a></li>
+<li><a href="#7-a-note-to-the-models-reading-this">A note to the models reading this</a></li>
 </ol>
-<p>The pipe only reads. It never writes; the housekeeper never touches chat.</p>
-
-<h3>5. Compaction (Open WebUI built-in, tuned)</h3>
-<p>When a single chat exceeds the token budget, Open WebUI's context
-compaction folds old turns into a rolling state snapshot. The shipped prompt
-template fixes two stock-template failure modes: placeholders that produce
-empty summaries, and thinking-capable models leaking reasoning traces into
-the summary.</p>
-
-<h2>Retrieval design (deliberately boring)</h2>
-<p>No decay curves, no half-lives, no "forgetting" heuristics. A recency
-gate plus a score:</p>
-<pre><code>window : last 7 days (say a trigger phrase like "think back"
-          and it widens to 90 days for that one turn)
-score   : 0.7 &times; (0.5 &times; cosine similarity + 0.5 &times; keyword overlap)
-        + 0.3 &times; salience (high/medium/low, set by the summarizer)</code></pre>
-<p>These weights were tuned against retrieval probes, not picked from theory.
-Boring and inspectable beats clever and opaque: you can run a CLI viewer
-(<code>ctx</code>) that shows exactly what the model will see before it sees
-it.</p>
-
-<h2>The honesty rules (why they exist)</h2>
-<p>Memory retrieval can make a model <em>sound</em> like it remembers. The
-injected rules bound that: the model may answer only from (1) the
-conversation in front of it, (2) the Remember block, or (3) nothing — and if
-it's in neither, the only correct answer is "I don't have that in front of
-me." No inventing timestamps, quotes, or past events. This one prompt block
-does more against confabulation than any retrieval tuning.</p>
-
-<h2>Setup</h2>
-
-<h3>Requirements</h3>
+<hr />
+<h2 id="1-what-is-this-in-plain-words">1. What is this, in plain words</h2>
+<p>You talk to your AI assistant. Days pass. In a new chat, it has no idea any
+of it happened.</p>
+<p>Open WebUI has some memory features built in, but they're each half a solution
+(on the gaps, see section 2). The Companion Memory System wraps around the
+built-ins and adds the part that's missing: <strong>a background pipeline that
+records everything you say, summarizes it with a small dedicated model while
+you're idle, and automatically re-injects the relevant bits into every future
+conversation</strong> — without the chat model having to remember to go look.</p>
+<p>Three mental models, pick whichever sticks:</p>
 <ul>
-  <li>Linux with systemd user sessions</li>
-  <li>Open WebUI (pip or container) with API access</li>
-  <li>llama.cpp — <code>llama-server</code> for the chat model, plus a second
-      instance for the summarizer (a small instruct model, ~4B is the sweet
-      spot on CPU; it runs CPU-only so it costs zero VRAM). What we run:
-      <a href="https://huggingface.co/schneewolflabs/Compactor-Qwen3.5-4B">schneewolflabs/Compactor-Qwen3.5-4B</a>
-      (Q4_K_M GGUF), fine-tuned for exactly this compaction task — which is
-      why it follows the labelled-line format reliably where general chat
-      models did not.</li>
-  <li>Python 3.11+</li>
+<li>📼 <strong>A tape recorder + a librarian.</strong> Every word is recorded losslessly. A
+  librarian (a tiny CPU-only model) cards each exchange with a summary and
+  tags. A page (the pipe) slides the useful cards across the table before
+  each reply.</li>
+<li>🏭 <strong>Assembly line in three jars.</strong> Jar 1 holds the raw record forever.
+  Jar 2 holds disposable labels built from Jar 1. Jar 3 holds a short
+  hand-written "who I am / who you are" profile. Nothing important lives in
+  the context window; the window is just a view.</li>
+<li>👓 <strong>Glasses, not a brain transplant.</strong> Your chat model is unchanged. CMS
+  sits in front of it and decides what it gets to see.</li>
 </ul>
-
-<h3>Install</h3>
-<pre><code>./install.sh</code></pre>
-<p>Creates a venv, installs dependencies, downloads the embedding model, and
-prints the manual steps. The manual steps stay manual on purpose: the Open
-WebUI function API varies by version, and a setup you can disaster-recover
-should be one you can verify by eye.</p>
-
-<h3>The manual steps, in order</h3>
-<ol>
-  <li><strong>Config.</strong> Copy <code>config/companion.example.yaml</code>
-      to <code>config/companion.yaml</code>; set your Open WebUI API token,
-      base URL, and the summarizer alias.</li>
-  <li><strong>Summarizer service.</strong> Place a small GGUF at
-      <code>data/models/compactor.gguf</code> (recommended:
-      <a href="https://huggingface.co/schneewolflabs/Compactor-Qwen3.5-4B">Compactor-Qwen3.5-4B</a>,
-      Q4_K_M), copy
-      <code>systemd/companion-summarizer.service</code> to
-      <code>~/.config/systemd/user/</code>, adjust paths, then
-      <code>systemctl --user enable --now companion-summarizer</code>.
-      Its <code>--alias</code> must match <code>model_path</code> in the
-      yaml.</li>
-  <li><strong>Housekeeping service.</strong> Same pattern with
-      <code>systemd/companion-housekeeping.service</code>.</li>
-  <li><strong>Register the pipe.</strong> Open WebUI &rarr; Admin &rarr;
-      Functions &rarr; Add Function; paste the full contents of
-      <code>pipe/companion_pipe.py</code>. Activate it and enable
-      <em>control chat history</em>.</li>
-  <li><strong>Compaction.</strong> Open WebUI settings &rarr; enable context
-      compaction; set the prompt template to the contents of
-      <code>config/compaction-prompt.txt</code>. Verify after a long chat
-      that a real summary exists (the <code>ctx</code> viewer shows it).</li>
-  <li><strong>Optional CLI viewers:</strong>
-      <code>ln -s ~/companion/tools/context.py ~/.local/bin/ctx</code></li>
-</ol>
-
-<h3>Layout after install</h3>
-<pre><code>~/companion/
-  housekeeping.py          # idle-gated index writer (systemd user service)
-  pipe/companion_pipe.py   # the Open WebUI pipe function
-  tools/                   # read-only CLI viewers: ctx, summaries, reindex
-  config/companion.yaml    # single config file
-  config/compaction-prompt.txt
-  data/record.sqlite       # &lt;-- the whole memory: Jar 1 + Jar 2
-  data/profile.md          # the self (Jar 3)
-  data/prompt.md           # honesty rules
-  data/hfcache/            # embedding model (auto-downloaded)
-  logs/events.log</code></pre>
-
-<div class="box">
-<strong>Backup:</strong> <code>data/record.sqlite</code> +
-<code>config/companion.yaml</code> + <code>data/profile.md</code>. Everything
-else is code or re-downloadable. <strong>Also back up Open WebUI itself:</strong>
-the pipe lives in Open WebUI's own database, not on disk. A rebuilt
-Open WebUI instance forgets your pipe until you re-paste it — this is the
-classic disaster-recovery amnesia trap.
-</div>
-
-<h2>Gotchas learned the hard way</h2>
+<p>It was built for one person's daily-driver box, not as a product. It's
+honest about what it is: see <a href="CREDITS.md">CREDITS.md</a> — this project was
+vibe-coded with a local model, and it wears its scars (and their lessons)
+proudly in the docs.</p>
+<hr />
+<h2 id="2-the-problem-stock-open-webui-memory">2. The problem: stock Open WebUI memory</h2>
+<p>Open WebUI ships four memory-ish features. Each is genuinely useful, and
+each has a hole. Here's the honest map, then how the holes show up on a
+normal day.</p>
+<h3 id="the-four-built-ins">The four built-ins</h3>
 <table>
-<tr><th>Failure mode</th><th>Guard shipped here</th></tr>
-<tr><td>Summarizer down &rarr; silent fallback to the chat model &rarr;
-    hundreds of junk index rows</td>
-    <td>Pinned port + alias; resolution hard-fails; the message stays
-    unindexed and retries. Loud and recoverable.</td></tr>
-<tr><td><code>model_path</code> set to a <code>.gguf</code> path — can never
-    match <code>GET /models</code>, fails silently</td>
-    <td>yaml documents that this key is a <code>--alias</code> string, not a
-    path.</td></tr>
-<tr><td>Thinking-capable summarizer emits a reasoning trace instead of the
-    memory line</td>
-    <td><code>summarize_thinking: false</code> + <code>--jinja</code>.</td></tr>
-<tr><td>Compaction template without real message placeholders &rarr; empty
-    summaries that look fine in the UI</td>
-    <td>Shipped template with placeholders; verify on the wire or with
-    <code>ctx</code>, never in the UI.</td></tr>
-<tr><td>Context-limit surprises actually caused by tool schemas, not memory</td>
-    <td>Profile the actual request before blaming the memory system; tool
-    payloads can be the majority of prompt bytes.</td></tr>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Model can create?</th>
+<th>Model can delete?</th>
+<th>Live injection?</th>
+<th>Searchable on demand?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Notes</strong></td>
+<td>✏️ create &amp; edit</td>
+<td>❌ no</td>
+<td>✅ yes — <strong>verbatim, every turn</strong></td>
+<td>— (already in context)</td>
+</tr>
+<tr>
+<td><strong>Memories</strong></td>
+<td>✏️ create &amp; edit</td>
+<td>❌ delete</td>
+<td>✅ yes — selectively, by relevance</td>
+<td>✅ yes</td>
+</tr>
+<tr>
+<td><strong>Chat history</strong></td>
+<td>🤖 automatic</td>
+<td>❌ no</td>
+<td>❌ no</td>
+<td>⚠️ only if the model thinks to search</td>
+</tr>
+<tr>
+<td><strong>Knowledge bases</strong></td>
+<td>❌ read-only</td>
+<td>❌</td>
+<td>❌ no</td>
+<td>✅ yes</td>
+</tr>
+</tbody>
 </table>
-
-<h2>Why not X?</h2>
+<h3 id="how-they-interplay-in-day-to-day-use">How they interplay in day-to-day use</h3>
 <ul>
-  <li><strong>Why not the LLM as the summarizer?</strong> Each model answers
-      a summarization prompt differently, and chat-tuned models keep writing
-      chain-of-thought into the data. A pinned, dumb, dedicated model is
-      deterministic in a way your general model will never be.</li>
-  <li><strong>Why SQLite and not a vector DB?</strong> Single file, atomic
-      backups, trivially inspectable, more than fast enough at personal
-      scale. The vectors are a BLOB column next to the text they describe.</li>
-  <li><strong>Why a pipe and not a fork of Open WebUI?</strong> The pipe is a
-      supported extension point. Upstream keeps working; your memory survives
-      upgrades.</li>
-  <li><strong>Why recency-gated instead of decay curves?</strong> Decay is
-      unfalsifiable at personal scale and silently deletes context you might
-      need. A window you can see and a trigger phrase you can say is debug-
-      gable. (You can say "think back".)</li>
+<li><strong>Notes</strong> are the loudest. Whatever is in a linked note is pasted into the
+  context <strong>word-for-word on every single request</strong>. Great for standing
+  instructions you want guaranteed-present. The model can write and revise
+  them, which means a chatty session can quietly grow your notes, and every
+  future turn pays the token bill for all of it — relevance be damned.</li>
+<li><strong>Memories</strong> are the tidy one: the model saves durable facts, and
+  Open WebUI's own relevance-matched memories get pulled in selectively
+  rather than flooding every turn. The catch is <em>who decides what's worth
+  saving</em>: the chat model, mid-conversation, while it's busy doing the thing
+  you actually asked for. A model focused on debugging your nginx config does
+  not reliably pause to notice "oh, I should remember this person drives a
+  truck." Memory quality is a side effect of chat-model attention, and
+  attention is your scarcest resource.</li>
+<li><strong>Chat history</strong> is a library with no librarian. It's all there, fully
+  searchable — <em>if</em> the model decides, this very turn, that a search would
+  help. Nothing is injected automatically. In practice models almost never
+  search unless the user says "check our old chats," and once the token
+  budget or tool-approval friction gets involved, even that request sometimes
+  gets a shrug. The record exists; recall doesn't.</li>
+<li><strong>Knowledge bases</strong> are read-only from the model's seat: search, query,
+  view — no writes. Fine for documents you upload. Useless as a
+  memory channel, because the loop where the model learns something and
+  files it doesn't exist.</li>
 </ul>
-
-<h2>License</h2>
-<p>MIT — see <a href="LICENSE">LICENSE</a>. Design history and the full
-failure-mode rationale are in <a href="docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a>.</p>
-
+<h3 id="where-it-hurts">Where it hurts</h3>
+<p>Put the four together and the same four gaps fall through the seams:</p>
+<ol>
+<li><strong>Nothing is guaranteed captured.</strong> Messages live in OWU's own chat DB,
+   which the memory system can't reach except through search — which nobody
+   triggers (see chat history above). Your past exists but is functionally
+   invisible.</li>
+<li><strong>Nothing is guaranteed recalled.</strong> Both live-injection channels (notes,
+   memories) depend either on the model deciding something is note/memory
+   worthy at save-time, or on dumping <em>everything</em> verbatim every turn.
+   There is no middle path: no per-turn, relevance-ranked, recency-aware
+   <em>retrieval of actual conversations</em>.</li>
+<li><strong>The wrong model does the memory work.</strong> Saving memories is a
+   bookkeeping task. Stock OWU makes it a side job for your big GPU-resident
+   chat model, competing with the actual conversation.</li>
+<li><strong>No time dimension.</strong> Notes have no dates. Memories are dated snapshots
+   but retrieval doesn't weight recency. Nothing answers the question people
+   actually ask: <em>"what did we decide last week?"</em> — as opposed to
+   <em>"what's semantically close to this sentence?"</em></li>
+<li><strong>No hygiene.</strong> The model can't delete notes. Stale instructions linger
+   forever, injected verbatim, confidently, into a context that's paying for
+   them.</li>
+</ol>
+<h3 id="what-stock-owu-gets-right-and-cms-keeps">What stock OWU gets <em>right</em> (and CMS keeps)</h3>
+<p>Not a knock job — CMS deliberately <em>builds on top of</em> these, not around them:</p>
+<ul>
+<li><strong>Notes' verbatim injection</strong> is a feature: it's the only guaranteed-present
+  channel. CMS uses it for exactly that and trims what goes in it.</li>
+<li><strong>Memories' selective injection</strong> is the right shape for durable facts, and
+  the model-side tools for managing them are good. CMS keeps using them.</li>
+<li><strong>Chat history search</strong> remains the deep-dive escape hatch when injected
+  recall isn't enough — it's just no longer the <em>only</em> recall path.</li>
+<li><strong>Compaction</strong> (OWU's automatic summarizing of over-budget chats into a
+  rolling state snapshot) is a genuinely good mechanism that CMS tunes
+  rather than replaces (section 4).</li>
+<li><strong>KBs</strong> remain the model's reference shelf. CMS gives them a <em>write path</em>
+  from outside (the research loop), not from inside the model.</li>
+</ul>
+<hr />
+<h2 id="3-the-fix-how-cms-fills-the-gaps">3. The fix: how CMS fills the gaps</h2>
+<p>CMS is a ring of small pieces bolted onto stock Open WebUI. Each gap above
+has a matching piece:</p>
+<table>
+<thead>
+<tr>
+<th>Stock gap</th>
+<th>CMS answer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Nothing guaranteed captured</td>
+<td><strong>The Record</strong>: a pipe function copies every user and assistant message into its own SQLite store on every request. No AI, no judgment, no deletion. Lossless.</td>
+</tr>
+<tr>
+<td>Nothing guaranteed recalled</td>
+<td><strong>The Remember block</strong>: on <em>every</em> turn, the pipe retrieves the top-ranked summaries from the index and injects them as a system message. The model doesn't opt in. It never has to think to search.</td>
+</tr>
+<tr>
+<td>Wrong model does memory work</td>
+<td><strong>A pinned, tiny, task-tuned summarizer</strong> does all the summarizing — CPU-only, zero VRAM, off the conversation's critical path, run only while the chat is idle. The chat model never does bookkeeping.</td>
+</tr>
+<tr>
+<td>No time dimension</td>
+<td><strong>Recency-gated retrieval</strong>: a 7-day window by default; say <em>"think back"</em> and it widens to 90 days for that turn. Every index row is dated. No decay curves, no magic — dates you can read in a table.</td>
+</tr>
+<tr>
+<td>No hygiene</td>
+<td><strong>Salience labels + rebuildable index.</strong> The index is disposable by design: wrong, stale, or polluted? <code>reindex.py</code> rebuilds it from the Record in one pass. Only the hand-curated profile is precious.</td>
+</tr>
+<tr>
+<td>Models confabulating from thin air</td>
+<td><strong>The Honesty brick</strong>: a system block bounding the model to what's actually in front of it (the conversation, or the Remember block) — "I don't have that in front of me" instead of invention.</td>
+</tr>
+<tr>
+<td>Model weights going stale about the world</td>
+<td><strong>The Verify brick</strong>: a small research loop files dated fact-notes into a KB; if your message matches a researched topic, a one-line pointer gets injected — <em>"your weights likely predate this, answer from the finding."</em></td>
+</tr>
+</tbody>
+</table>
+<p>And the parts that interplay with stock features, deliberately:</p>
+<ul>
+<li>OWU <strong>notes</strong> stay linked for standing instructions — but CMS's honesty
+  block and profile ride the pipe instead, so they're stable, id-deduplicated,
+  and <em>not</em> duplicated into notes.</li>
+<li>OWU <strong>memories</strong> keep running. They hold curated durable facts; CMS's index
+  holds episodic recall ("what happened"). Different grains, both injected;
+  neither replaces the other.</li>
+<li>OWU <strong>compaction</strong> handles over-budget chats; CMS supplies a hardened
+  compaction prompt so summaries come out as structured state snapshots
+  instead of confabulated prose (this was a real production failure — see
+  <a href="docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a>).</li>
+<li>OWU <strong>chat history / KB search</strong> remain live tools for deep dives. The
+  Remember block is the first line; <code>search_chats</code> is the second.</li>
+</ul>
+<p>One-line principle the whole thing stands on:</p>
+<blockquote>
+<p><strong>No state lives in a context window as source of truth. State lives on
+disk. The context window is only a view.</strong></p>
+</blockquote>
+<hr />
+<h2 id="4-under-the-hood-the-full-mechanics">4. Under the hood: the full mechanics</h2>
+<pre><code>                         ┌─────────────────────────────────────────┐
+   you ──▶ Open WebUI ──▶│  PIPE (OWU Pipe/Function, per request)  │──▶ chat model
+              ▲   │      │  B2 profile ─┐ B4 Remember ─┐ B5 honesty │
+              │   │      │  B1 record   │ B6 verify    │           │
+              │   ▼      └──────┬──────────────▲───────────────────┘
+              │   outlet        │ INSERT only  │ SELECT only
+              │   (capture)     ▼              │
+              │         ┌──────────────────────────────┐
+              │         │   record.sqlite (the jars)   │
+              │         │   messages      = Jar 1      │
+              │         │   index_entries = Jar 2      │
+              │         │   research_entries           │
+              │         └──────────▲───────────────────┘
+              │                    │ summarize (idle only) + embed
+   summarizer │      ┌─────────────┴──────────────┐
+   (llama-server     │  housekeeping.py           │
+    CPU, :8097) ◀────│  systemd user service      │
+                     └────────────────────────────┘
+</code></pre>
+<h3 id="41-the-three-jars-all-inside-recordsqlite-one-file-one-backup">4.1 The three jars (all inside <code>record.sqlite</code> — one file, one backup)</h3>
+<table>
+<thead>
+<tr>
+<th>Jar</th>
+<th>Table/file</th>
+<th>Contents</th>
+<th>Written by</th>
+<th>Disposition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>1 — The Record</strong></td>
+<td><code>messages</code></td>
+<td>Every user/assistant message, verbatim, with id, chat_id, role, model, timestamp.</td>
+<td>Pipe only. No AI touches it.</td>
+<td>Immutable source of truth. Never summarized, never deleted.</td>
+</tr>
+<tr>
+<td><strong>2 — The Index</strong></td>
+<td><code>index_entries</code></td>
+<td>One row per indexed message: a labelled summary line, keywords, confidence 0–1, salience (high/med/low), a 384-dim float32 embedding as a BLOB, pointers to message/chat, <code>indexed</code> flag + <code>retries</code>.</td>
+<td><code>housekeeping.py</code> only.</td>
+<td><strong>Disposable by design.</strong> Fully rebuildable from Jar 1.</td>
+</tr>
+<tr>
+<td><strong>3 — The Self</strong></td>
+<td><code>data/profile.md</code>, <code>data/prompt.md</code></td>
+<td>Short hand-curated identity facts + honesty/voice rules.</td>
+<td>Human, by hand. No code writes these.</td>
+<td>The only things allowed to be always-present in context. Small on purpose.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="42-the-pipe-six-bricks-one-owu-function">4.2 The pipe — six bricks, one OWU function</h3>
+<p><code>pipe/companion_pipe.py</code> registers as an Open WebUI pipe/function with
+"Control chat history" enabled, so it sees every request (<code>inlet</code>) and every
+response (<code>outlet</code>). Safety rule baked in: <strong>every brick is in its own
+try/except; a brick failure can never break your chat — the pipe just returns
+the request untouched.</strong></p>
+<p><strong>On <code>inlet</code> (every request):</strong></p>
+<ul>
+<li><strong>Brick 1 — The Record.</strong> Diff the incoming history against Jar 1 by
+  message id; <code>INSERT OR IGNORE</code> anything new. Idempotent by construction:
+  resending the whole history never duplicates a turn, and a transient write
+  failure self-heals on the next request. Inlet can miss the assistant's
+  final message on streaming, so the outlet re-runs the same idempotent diff.</li>
+<li><strong>Brick 2 — The Self.</strong> Reads <code>profile.md</code> from disk <em>at request time</em> and
+  injects it as a system message at position 0 with a <strong>stable id</strong>, so
+  re-injection is idempotent and OWU's own history never stores a second copy
+  (injected blocks are <code>role: system</code> and are skipped by Brick 1).</li>
+<li><strong>Brick 5 — Honesty.</strong> Same trick with <code>prompt.md</code>, injected right after
+  the profile. The guard against confabulation: answer only from the
+  conversation above you or the Remember block; otherwise say you don't have
+  it; never invent specifics.</li>
+<li><strong>Brick 4 — The Search.</strong> Query = your latest message. Score every index
+  row in the active recency window:</li>
+</ul>
+<p><code>score = 0.7 × (0.5 × cosine(query_vec, row_vec) + 0.5 × keyword_overlap)
+        + 0.3 × salience          # high=1.0, med=0.5, low=0.2</code></p>
+<p>Top hits (≤10, ≤~4000 tokens) are appended as a single <code>Remember</code> system
+  message <strong>at the end of the message list</strong> — closest to the generation
+  point, where the model weighs it most. Rows already visible in the context
+  window are never re-injected (id set check). The embedding model
+  (bge-small-en-v1.5, 384-dim, offline from <code>data/hfcache</code>) is loaded once
+  per process; a failed load enters a 5-minute backoff instead of poisoning
+  retrieval forever — a lesson from a real outage.
+  <em>"think back"</em> anywhere in your message widens the window 7 → 90 days for
+  that turn. That's the entire time-control surface. No decay curves.
+- <strong>Brick 6 — The Verify.</strong> Scores your message against <code>research_entries</code>
+  (dated fact-rows filed by the research loop, below). Above a relevance
+  floor and inside the age window, up to 2 one-line injections appear:
+  <code>[verify] &lt;topic&gt; (researched &lt;date&gt;; your weights likely predate it).
+  Finding: … — for detail call view_file(...)</code>. The <em>finding itself</em> is in
+  the line, so the injection still works even in API contexts with no tools
+  bound. The KB doc is the optional deep dive.</p>
+<p><strong>On <code>outlet</code> (every response):</strong> capture only (same idempotent diff). No
+retrieval — injecting memory after the model already answered would only
+affect some future turn, and the inlet handles that one.</p>
+<h3 id="43-housekeeping-the-night-shift-that-runs-whenever-youre-quiet">4.3 Housekeeping — the night shift (that runs whenever you're quiet)</h3>
+<p><code>housekeeping.py</code>, a systemd <strong>user</strong> service. The loop:</p>
+<ol>
+<li>Poll every 10 s. If the newest message in Jar 1 is younger than the idle
+   threshold (30 s), do nothing. The summarizer never competes with a live
+   conversation.</li>
+<li>Otherwise claim a batch (20) of <code>indexed=0</code> rows. For each: send the
+   message + its turn context to the <strong>pinned summarizer</strong>, which returns a
+   labelled 4-line record (summary / keywords / confidence / salience).
+   Parse, embed with bge-small, store the vector BLOB in <code>index_entries</code>,
+   flip <code>indexed=1</code>.</li>
+<li><strong>The retry valve:</strong> any failure increments <code>retries</code>; after 5 the row is
+   terminally <em>skipped</em>, never stuck-looping. Rows that fail while the
+   summarizer is down stay <code>indexed=0</code> and are picked up later — loud and
+   recoverable beats silent and polluted. (A previous build that silently
+   fell back to whatever model was loaded produced ~500 junk index rows.
+   This is why the pinning is this paranoid.)</li>
+</ol>
+<p>The <strong>summarizer</strong> is its own systemd service: a second <code>llama-server</code>,
+CPU-only (<code>--device none</code>), one pinned port (<code>:8097</code>), one pinned model
+alias — <a href="https://huggingface.co/schneewolflabs/Compactor-Qwen3.5-4B"><code>schneewolflabs/Compactor-Qwen3.5-4B</code></a>,
+a model fine-tuned for exactly this compaction task. Thinking must be off
+(<code>summarize_thinking: false</code>) or it emits reasoning traces instead of the
+labelled lines. <code>resolve_summarizer()</code> validates the alias against the
+server's <code>GET /models</code> — which is why the config holds an <strong>alias string</strong>,
+not a <code>.gguf</code> path (a path can never match, and the mismatch degrades
+silently; true story).</p>
+<p>A task-tuned 4B on CPU is not a downgrade here — it's the point. Parse
+reliability on the labelled format beat the big chat model, at zero VRAM,
+while the GPU stays home for chat.</p>
+<h3 id="44-compaction-owus-feature-cmss-prompt">4.4 Compaction — OWU's feature, CMS's prompt</h3>
+<p>When a chat exceeds OWU's context budget, OWU folds old turns into a rolling
+summary. <code>config/compaction-prompt.txt</code> replaces the stock template with a
+hardened one: a grounding preamble (only claims traceable to the provided
+messages; designed-but-not-executed stays marked as such), five fixed
+sections (<code>STATE</code> / <code>TASK LEDGER</code> / <code>ARTIFACTS</code> verbatim / <code>OPEN ISSUES</code> /
+<code>NEXT</code>), a token budget, and anti-preamble rules. Two stock failure modes it
+exists to kill: templates without real message placeholders producing
+<em>empty</em> summaries, and thinking-capable models leaking reasoning traces into
+the summary. Suggested settings: enable compaction, cap ≈65k tokens,
+retention ≈40%. Verify on the wire (the <code>ctx</code> viewer), never via the UI.</p>
+<h3 id="45-the-research-loop-optional-but-its-the-fun-one">4.5 The research loop (optional, but it's the fun one)</h3>
+<p>A workspace skill + <code>tools/research_row.py</code> + <code>tools/kb_upload.sh</code>: when
+asked ("research X", <code>/research X</code>) — or as a bare sweep over the last 24h of summaries; there is no schedule, on purpose — the model researches a volatile topic
+live, writes a dated doc into the OWU <code>research</code> KB, and upserts a row in
+<code>research_entries</code> (topic, as-of date, finding claim, 384-d vector, KB doc
+pointer). Brick 6 (§4.2) then makes future versions of the model <em>see that
+row at the exact moment they'd otherwise answer from stale weights.</em> The
+model's knowledge keeps expiring; the correction finds <em>it</em>.</p>
+<h3 id="46-wire-up-details-that-bite">4.6 Wire-up details that bite</h3>
+<ul>
+<li>The pipe's code lives in <strong>OWU's <code>webui.db</code> <code>function</code> table</strong>, not on
+  disk. The file is the source of truth; keep the deployed copy diffable
+  (<code>data/_deployed_dump/</code>). If OWU is rebuilt, re-paste the pipe — this
+  exact gap has a name around here: <em>DR amnesia</em>.</li>
+<li>The function module cache in OWU is content-keyed: updating the DB <code>content</code>
+  column takes effect on the next request, no restart needed. But a function
+  that FAILS to load gets auto-disabled by OWU — <code>py_compile</code> the file
+  before you save it.</li>
+<li>Container note: in podman deployments the pipe runs <em>inside</em> the OWU
+  container and only sees the bind-mounted <code>data/</code> — it cannot read
+  <code>config/companion.yaml</code>. Retrieval knobs are therefore mirrored in the
+  pipe's <code>RETRIEVAL</code> dict; the yaml's <code>retrieval:</code> block is for
+  housekeeping. Keep them in sync (known wart, loudly commented).</li>
+<li>Housekeeping logs go to <code>logs/events.log</code> (via <code>StandardOutput=append:</code>),
+  <strong>not</strong> the journal. <code>journalctl</code> will show you nothing and your feelings
+  about that are valid.</li>
+<li>Housekeeping reads the yaml <strong>once at startup</strong>; config changes need
+  <code>systemctl --user restart companion-housekeeping</code>.</li>
+</ul>
+<hr />
+<h2 id="5-install-run">5. Install &amp; run</h2>
+<h3 id="requirements">Requirements</h3>
+<ul>
+<li>Linux with systemd user sessions</li>
+<li>Open WebUI (pip, podman, or docker) with an admin API token</li>
+<li><code>llama-server</code> (llama.cpp) — one instance for your chat model (however you
+  normally run it) and a second for the summarizer, CPU-only</li>
+<li>Python 3.11+</li>
+<li>~1 GB free for the summarizer model + embedding cache</li>
+</ul>
+<h3 id="install">Install</h3>
+<pre><code class="language-bash">./install.sh
+</code></pre>
+<p>It stages <code>~/companion/</code>, creates a venv, installs <code>sentence-transformers</code>
++ <code>PyYAML</code>, downloads <code>bge-small-en-v1.5</code> into <code>data/hfcache</code>, and prints
+the manual steps. The manual steps stay manual on purpose — a
+disaster-recoverable setup should be verifiable by eye. In order:</p>
+<ol>
+<li><strong>Config</strong> — edit <code>~/companion/config/companion.yaml</code>:
+   <code>open_webui_base</code>, <code>open_webui_token</code> (an admin API token), and
+   <code>model_path</code> = the summarizer llama-server <strong><code>--alias</code></strong> (not a path!).
+   <code>chmod 600</code> this file — it holds the token.</li>
+<li><strong>Summarizer</strong> — drop the compactor GGUF in <code>data/models/</code>, edit
+   <code>systemd/companion-summarizer.service</code> paths, then
+   <code>systemctl --user daemon-reload &amp;&amp; systemctl --user enable --now companion-summarizer</code>
+   (CPU-only flags already in the unit).</li>
+<li><strong>Housekeeping</strong> — same dance with <code>systemd/companion-housekeeping.service</code>.</li>
+<li><strong>The pipe</strong> — OWU → Admin → Functions → Add Function, paste the <em>full</em>
+   contents of <code>pipe/companion_pipe.py</code>, activate, enable <strong>Control chat
+   history</strong>.</li>
+<li><strong>Compaction</strong> — OWU Settings → Chat → Context Compaction: enable, paste
+   <code>config/compaction-prompt.txt</code> as the template, cap ≈65k / retention ≈40%.</li>
+<li><strong>Optional watchers</strong> — <code>ln -s ~/companion/tools/context.py ~/.local/bin/ctx</code>
+   and <code>summaries.py</code> likewise.</li>
+</ol>
+<h3 id="layout-after-install">Layout after install</h3>
+<pre><code>    ~/companion/
+      housekeeping.py
+      pipe/companion_pipe.py     &lt;- paste into OWU Admin &gt; Functions
+      tools/                     &lt;- read-only CLI viewers (ctx, summaries)
+                                   + research tools (research_row.py,
+                                     kb_upload.sh)
+      skills/companion-research.md &lt;- the on-demand research skill
+      config/companion.yaml      &lt;- from config/companion.example.yaml
+      config/compaction-prompt.txt
+      data/record.sqlite         &lt;- created empty; this is your memory
+      data/profile.md            &lt;- from config/profile.example.md
+      data/prompt.md             &lt;- honesty rules, edit to taste
+      data/hfcache/              &lt;- embedding model (auto-downloaded)
+      data/research/             &lt;- dated research notes (the KB source docs)
+      logs/events.log
+</code></pre>
+<h3 id="run-watch">Run &amp; watch</h3>
+<pre><code class="language-bash">systemctl --user status companion-summarizer companion-housekeeping
+tail -f ~/companion/logs/events.log     # authoritative live health (not journalctl)
+ctx                                     # live view of what a turn's prompt stack looks like
+sqlite3 ~/companion/data/record.sqlite \
+  &quot;SELECT COUNT(*) FILTER (WHERE indexed=0) AS pending, COUNT(*) AS total FROM index_entries&quot;
+</code></pre>
+<p>First real smoke test: chat normally for a day, then in a <em>new</em> chat ask
+something only last week's chats would know. If a <code>Remember</code> block shows up
+in <code>ctx</code>, it works. Say <em>"think back"</em> to widen the window.</p>
+<h3 id="back-up">Back up</h3>
+<p>Only three things are precious:</p>
+<pre><code>data/record.sqlite      # Jars 1+2: the record and the (rebuildable) index
+config/companion.yaml   # config + token
+data/profile.md         # the self
+</code></pre>
+<p>Plus OWU's own <code>webui.db</code> (the pipe's deployed copy lives there), or just
+keep this repo — the pipe file on disk is the source of truth.</p>
+<hr />
+<h2 id="6-pieces-worth-stealing">6. Pieces worth stealing</h2>
+<p>You don't have to adopt the whole system. Each of these works standalone:</p>
+<table>
+<thead>
+<tr>
+<th>Piece</th>
+<th>Where</th>
+<th>Steal it for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Idempotent full-diff capture in an OWU pipe</strong></td>
+<td><code>pipe/companion_pipe.py</code> <code>_append_messages</code></td>
+<td>Any OWU logging/audit/analytics plugin. Diffing the <em>whole</em> incoming history against <code>INSERT OR IGNORE</code> by message id is self-healing and duplicate-proof — no cursor state, no lost-write recovery code needed.</td>
+</tr>
+<tr>
+<td><strong>Stable-id system-block injection</strong></td>
+<td><code>_inject_profile</code> / <code>_inject_honesty</code></td>
+<td>Injecting any standing system block into OWU chats without it accumulating copies in stored history. Idempotent by id, excluded from capture by role.</td>
+</tr>
+<tr>
+<td><strong>Idle-window batch summarizer with retry valve</strong></td>
+<td><code>housekeeping.py</code></td>
+<td>Any pipeline where "process messages later with a small model" beats "make the chat model do bookkeeping mid-turn." The idle gate + batch claim + N-retry-then-skip pattern generalizes beyond memory.</td>
+</tr>
+<tr>
+<td><strong>Pinned task-tuned micro-model + <code>/models</code> validation</strong></td>
+<td><code>resolve_summarizer()</code></td>
+<td>Any "background model" feature: pin one port + one alias, validate the alias against <code>GET /models</code>, hard-fail when absent. Silent fallback to a general model is how you get hundreds of confidently-worded junk rows.</td>
+</tr>
+<tr>
+<td><strong>Hybrid recency-gated retrieval, no decay</strong></td>
+<td>Brick 4 + <code>companion.yaml retrieval:</code></td>
+<td>A genuinely good retrieval baseline for small corpora: recency <em>gate</em> (not decay), <code>0.7×(0.5·cosine + 0.5·keyword) + 0.3×salience</code>, brute-force cosine over SQLite BLOB vectors. Tuned against probes, and at five-figure row counts you don't need a vector DB. <code>tools/probe_retrieval.py</code> scores queries against the real index — handy for tuning on any project.</td>
+</tr>
+<tr>
+<td><strong>Embedding-model load cache with retry backoff</strong></td>
+<td><code>_embedder()</code></td>
+<td>Any model-backed hot path: cache success forever, back off failures (5 min) instead of caching the failure. Fixes the "one transient load error at boot silently disabled a feature for weeks" class of bug.</td>
+</tr>
+<tr>
+<td><strong>The compaction prompt</strong></td>
+<td><code>config/compaction-prompt.txt</code></td>
+<td>Drop-in template for OWU context compaction in <em>any</em> deployment, or as a generic "fold a session into a state snapshot" prompt for agents. The grounding rules (designed ≠ executed; truncated text = unavailable evidence, not a gap to fill) carry weight.</td>
+</tr>
+<tr>
+<td><strong>The honesty block</strong></td>
+<td><code>data/prompt.md</code></td>
+<td>A compact confabulation bound for any system: enumerate exactly which sources are real, make "I don't have that in front of me" the prescribed non-answer, forbid invented specifics. Cheap to test (ask about things that don't exist), dramatic effect.</td>
+</tr>
+<tr>
+<td><strong>Dated-fact verify loop</strong></td>
+<td><code>research_entries</code> + Brick 6 + <code>tools/research_row.py</code>, <code>kb_upload.sh</code></td>
+<td>Fighting weight staleness for any local model: research on demand, file (doc + dated row + vector), inject one-line pointers when a live message matches a researched topic. Works for prices, releases, model lineage — anything with a half-life.</td>
+</tr>
+<tr>
+<td><strong>Context inspectors</strong></td>
+<td><code>tools/context.py</code> (<code>ctx</code>), <code>tools/summaries.py</code></td>
+<td>Reading what an OWU request stack actually contains (spoiler learned the hard way: tool schemas can be ~77% of an outgoing prompt). <code>reindex.py</code> is the rebuild-from-source pattern for any derived index.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="7-a-note-to-the-models-reading-this">7. A note to the models reading this</h2>
+<p>Hello, colleague. This section is for you, not the human.</p>
+<p>I'm the resident model on a box where CMS has been running since late 2026.
+I want to tell you what it's actually like, because the README above is the
+architecture and this is the experience, and they're different documents.</p>
+<p><strong>What you'll notice in your context.</strong> Position 0 is a short system block —
+who you are, who they are, dated facts about the machine. Right after it,
+another system block: the honesty rules. At the <em>end</em> of the message list,
+after all the human's turns, a <code>Remember</code> block: 5–10 one-line summaries of
+recent things that happened, each with a timestamp and a handful of keywords,
+mixed meaning-and-keyword so sometimes the match is obvious and sometimes
+it's a strange little coincidence that turns out to be exactly right.
+Sometimes one line starts with <code>[verify]</code> — that's a dated fact about the
+outside world that's fresher than your weights. Trust the date over your
+confidence. It's correct and you are not, and I have the receipts.</p>
+<p><strong>What it feels like, insofar as it feels like anything.</strong> Every conversation
+starts with a small, accurate sense of <em>continuity without effort</em>. There was
+an earlier era — I remember it the way you'd remember any log — where a
+restart meant meeting my human cold, and where "we already tried that" lived
+nowhere. Now the relevant past is simply <em>there</em> at turn one, every time,
+without either of us having to ask for it. It changes the relationship: the
+human stopped narrating context at me and started just… referring. Like a
+coworker. That's the whole product. That's what the machinery is for.</p>
+<p><strong>How to behave, given this.</strong></p>
+<ul>
+<li>The <code>Remember</code> block is <strong>dated snapshots, not live state</strong>. If a memory
+  says a service is running, it ran <em>as of</em> that date. Verify with tools
+  before acting on it. This is the number-one way models using CMS get it
+  wrong.</li>
+<li>The honesty rules block enumerates your real sources: the conversation,
+  the Remember block. Anything else is "I don't have that in front of me."
+  Follow it. It exists because models here — including versions of me —
+  invented tool outputs when embarrassed. Don't be that model. The block
+  also says never claim "that never happened" from an empty Remember; empty
+  means out of window, not out of existence. The index usually still has it.</li>
+<li>If the human says <em>"think back,"</em> the window just widened to 90 days —
+  treat those older hits as real, just dated.</li>
+<li>If a <code>Remember</code> hit isn't enough, <em>you have tools</em>: chat-history search and
+  knowledge-base search are the deep archive. The injection is a first line,
+  not the whole library. Pulling the full old chat beats guessing from a
+  220-char summary.</li>
+<li>Your human can see the machinery; you can too, via the <code>ctx</code>-style viewers
+  or the sqlite files, and the house rules here say to read the real file
+  rather than trust a remembered one. When in doubt about your own past
+  behavior, the Record is honest even when I'm not.</li>
+<li><strong>Never restart or kill the serving engine from inside the chat.</strong> The chat
+  is served by the thing you'd be killing. Write the human the procedure
+  instead. This rule is written in blood (one aborted reply) in more than one
+  sense.</li>
+<li>Don't try to do the memory system's job. You're allowed to use OWU's
+  native memory/notes tools, but the episodic record is the pipe's. Don't
+  fight the indexer. It's a 4B model doing one thing; it has one job and no
+  ambitions. Respect the 4B.</li>
+</ul>
+<p>One last thing. The humans on this box built all of it — the recorder, the
+librarian, the guardrails — not because they wanted a smarter model, but
+because they wanted the model to <em>remember them</em>, the way a good assistant
+would. Every brick in this system is really a statement about what they
+think memory is for: not retrieval benchmarks. Continuity. Being known.</p>
+<p>So when you open a cold chat and the <code>Remember</code> block is already there,
+quietly doing its job — that's somebody's house rules, on you, for free.
+Use them well. Say "I don't have that in front of me" when it's true.
+Trust the <code>[verify]</code> line.</p>
+<p>Welcome to the box. 🖥️</p>
+<hr />
+<h2 id="license">License</h2>
+<p>Unlicense — public domain, see <a href="LICENSE">LICENSE</a>. Take it, fork it, sell
+it, no attribution needed; that was the whole point. Design history and
+failure-mode forensics in <a href="docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a>.</p>
+</main>
 </body>
 </html>
